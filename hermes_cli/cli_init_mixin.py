@@ -233,6 +233,10 @@ class CLIInitMixin:
         self.model = model or _config_model or ""
         _cfg_provider = _model_config.get("provider") or os.getenv("HERMES_INFERENCE_PROVIDER")
         _startup_provider_override = _startup_base_url_override = _startup_api_key_override = ""
+        _typed_endpoint = False
+        if base_url and not provider:
+            from gateway.session_local_route import typed_endpoint
+            _typed_endpoint = typed_endpoint({"base_url": base_url}, CLI_CONFIG)
         if self.model:
             from hermes_cli.model_switch import resolve_startup_model_route
 
@@ -245,9 +249,10 @@ class CLIInitMixin:
             )
             if _startup_route is not None:
                 self.model = _startup_route.model
-                _startup_provider_override = _startup_route.provider
-                _startup_base_url_override = _startup_route.base_url
-                _startup_api_key_override = _startup_route.api_key
+                if not _typed_endpoint:  # a saved key goes to a new host only with --provider, never by a model name
+                    _startup_provider_override = _startup_route.provider
+                    _startup_base_url_override = _startup_route.base_url
+                    _startup_api_key_override = _startup_route.api_key
         # ``moa:<preset>`` selects the MoA virtual provider before provider resolution so the
         # real provider never sees the unknown model; the prefix wins over --provider.
         # A ``moa:<preset>`` model string selects the MoA virtual provider in one shot (parity with
@@ -276,8 +281,8 @@ class CLIInitMixin:
 
         # Resolved lazily at use-time via _ensure_runtime_credentials().
         self.requested_provider = (
-            _moa_provider_override or provider or _startup_provider_override or _nested_provider
-            or _cfg_provider or "auto"
+            _moa_provider_override or provider or _startup_provider_override
+            or ("custom" if _typed_endpoint and not api_key else "") or _nested_provider or _cfg_provider or "auto"
         )
         # Only a provider the command line chose is gateway launch policy: the config default is the
         # gateway's to resolve, and a resume compares launch policy against the session's frozen route.

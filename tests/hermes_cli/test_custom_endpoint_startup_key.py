@@ -117,3 +117,24 @@ def test_mirror_status_is_neutral_until_resolution(monkeypatch, capsys, via_env)
     cli.show_config()
     after = capsys.readouterr().out
     assert "[green bold]●" in after and f"{_OPENROUTER[:8]}...{_OPENROUTER[-4:]}" in after
+
+
+@pytest.mark.parametrize("pick, sent", [("office/m1", ("m1", None, None)), ("keyed", ("m2", None, None)),
+                                        (None, (None, None, None))])
+def test_a_model_name_does_not_send_its_providers_key_to_a_typed_url(monkeypatch, pick, sent):
+    """``-m <alias>`` / ``-m <provider>/<model>`` beside ``--base-url`` gives the model only: a saved key
+    goes to a new host with ``--provider``, which the launch request then names."""
+    from cli import CLI_CONFIG, HermesCLI
+    from hermes_cli import model_switch
+    from hermes_cli.cli_init_mixin import _gateway_launch
+
+    typed = "https://typed.invalid/v1"
+    monkeypatch.setitem(CLI_CONFIG, "model", {"provider": "office", "default": "m1"})
+    monkeypatch.setitem(CLI_CONFIG, "providers", {"office": {"base_url": "https://own.invalid/v1", "api_key": "saved"}})
+    monkeypatch.setattr(model_switch, "DIRECT_ALIASES", {
+        "keyed": model_switch.DirectAlias("m2", "custom", "https://alias.invalid/v1", "saved")})
+    cli = HermesCLI.__new__(HermesCLI)
+    cli._init_model_and_provider(model=pick, provider=None, api_key=None, base_url=typed)
+    launch = _gateway_launch(cli)
+    assert (launch["model"], launch["provider"], launch["api_key"]) == sent
+    assert (launch["base_url"], cli.requested_provider) == (typed, "custom")

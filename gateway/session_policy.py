@@ -33,6 +33,9 @@ FOLLOW_ADOPTED = 'follow_adopted'
 # an exact create retry from a socket whose declaration has not landed carries the same creation request,
 # and ``launch_request`` never echoes it.
 LOCAL_DESKTOP_CHAT = 'desktop_local'
+# The launch named an endpoint without a provider, on another host than the profile's
+# (``session_local_route.typed_endpoint``). Owner-set like the marks above.
+TYPED_ENDPOINT = 'typed_endpoint'
 # A launch field's state as a committed session edit left it, in the policy's own config: ``True`` the
 # session chose it (``/reasoning <level>``, a model pick carrying one), ``False`` a reset gave it back to
 # the profile. Either wins over the creation request (the launch identity, never rewritten) and the older
@@ -1614,3 +1617,18 @@ def active_policy():
     """The frozen launch policy of the turn executing in this context, or ``None`` (standalone
     serve / messaging turns). Consumers read it instead of re-deriving from live config."""
     return _ACTIVE_POLICY.get()
+
+
+def typed_launch_url() -> str:
+    """The endpoint this turn's session was launched on without naming a provider, else ``''``."""
+    policy = active_policy()
+    if policy is None or json.loads(policy.config_json).get(TYPED_ENDPOINT) is not True:
+        return ''
+    return json.loads(policy.request_json).get('base_url') or ''
+
+
+def on_typed_endpoint(base_url) -> bool:
+    """Whether *base_url* is on that endpoint's host: the headers saved in the profile's ``model:`` block, like
+    its key, are not for it."""
+    from utils import same_base_url_origin
+    return same_base_url_origin(typed_launch_url(), str(base_url or ''))

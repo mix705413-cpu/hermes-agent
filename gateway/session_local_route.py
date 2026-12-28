@@ -2,19 +2,60 @@
 from __future__ import annotations
 
 
+def typed_endpoint(params: dict, config: dict) -> bool:
+    """Whether the client typed a ``base_url`` without a provider on another host than the profile's provider
+    uses. Nothing saved for that provider goes there: only ``--provider`` pairs a saved key with a new host.
+
+    Same host is one origin (scheme, host and port, so ``http://`` never stands for ``https://``) as the
+    endpoint the profile configures, the provider's environment override or its official endpoint.
+    """
+    from gateway.run_turn_prepare import _managed_oauth_env_host
+    from gateway.session_policy import _without_auto_pick, model_route
+    from gateway.session_route_identity import resolved_route
+    from hermes_cli.auth import PROVIDER_REGISTRY, provider_env_base_url
+    from hermes_cli.auth_nous import _ALLOWED_NOUS_INFERENCE_HOSTS
+    from hermes_constants import OPENROUTER_BASE_URL
+    from utils import same_base_url_origin
+    url = params.get('base_url')
+    if not isinstance(url, str) or not url.strip() or 'provider' in _without_auto_pick(params):
+        return False
+    identity, configured = resolved_route(config.get('model') or {}, config)
+    known = [configured or model_route(config.get('model'))[1]]
+    if builtin := PROVIDER_REGISTRY.get(identity):
+        known += [provider_env_base_url(builtin), _managed_oauth_env_host(identity), builtin.inference_base_url]
+        if identity == 'nous':  # the paid host and the free trial's
+            known += [f'https://{host}' for host in _ALLOWED_NOUS_INFERENCE_HOSTS]
+    elif identity == 'openrouter':
+        from agent.secret_scope import get_secret_str
+        known += [get_secret_str('OPENROUTER_BASE_URL', ''), OPENROUTER_BASE_URL]
+    try:
+        return not any(same_base_url_origin(own, url) for own in known if own)
+    except ValueError:  # unparseable is never the provider's own host
+        return True
+
+
+def launch_marks(sent: dict, params: dict, config: dict) -> tuple[dict, str | None]:
+    """The owner's marks for the launch the client *sent*, and the provider it infers when the client named none.
+    A launch an alias resolved (*params* is another dict) has its provider already."""
+    from gateway.session_policy import TYPED_ENDPOINT
+    if params is not sent:
+        return {}, None
+    if not typed_endpoint(params, config):
+        return {}, trial_pick_provider(params, config)
+    # ``custom`` is the entry serving that URL, else no saved key. A typed key needs no provider.
+    return {TYPED_ENDPOINT: True}, None if 'api_key' in params else 'custom'
+
+
 def trial_pick_provider(params: dict, config: dict) -> str | None:
-    """Welcome cannot serve a bare pick. Only an exact, unique configured picker row can take it, and an
-    endpoint named without a key or a provider is a ``custom`` one."""
-    model = params['model'] if isinstance(params.get('model'), str) else ''
-    if 'api_key' in params or not (model.strip() or 'base_url' in params):
+    """Welcome cannot serve a bare pick. Only an exact, unique configured picker row can take it."""
+    model = params.get('model')
+    if not isinstance(model, str) or not model.strip() or 'base_url' in params or 'api_key' in params:
         return None
     from gateway.session_policy import _without_auto_pick, profile_target
     if 'provider' in _without_auto_pick(params) or profile_target(config)[1]:
         return None
     from hermes_cli.anon_auth import GUEST_MODEL
     from hermes_cli.runtime_provider import nous_welcome_selected, uses_local_endpoint
-    if 'base_url' in params:
-        return 'custom' if nous_welcome_selected(model, auto=True) else None
     route = config.get('model')
     if model == GUEST_MODEL or (isinstance(route, dict) and uses_local_endpoint(route)) or not nous_welcome_selected(model, auto=True):
         return None
