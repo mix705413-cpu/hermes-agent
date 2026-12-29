@@ -193,7 +193,7 @@ def worker(w):
     TLS.worker = w
     try:
         extra = dict(providers_allowed=[ARGS.pin], provider_sort=None) if (ARGS.pin and PROVIDER == "openrouter") else {}
-        a = AIAgent(api_key=CRED["api_key"], base_url=CRED["base_url"], provider=CRED["provider"], **extra,
+        a = AIAgent(api_key=CRED["api_key"], base_url=CRED["base_url"], provider=CRED["provider"], **extra,  # ty: ignore[invalid-argument-type] -- a mixed-value dict
                     api_mode=API_MODE, model=MODEL, session_id=f"cacheprobe-{PROVIDER}-{ARGS.wire or API_MODE}-{N}-{w}",
                     platform="cli", quiet_mode=True, skip_context_files=True, skip_memory=True, save_trajectories=False,
                     enabled_toolsets=["file", "terminal"], max_iterations=CALLS + 4)

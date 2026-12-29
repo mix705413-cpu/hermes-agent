@@ -622,8 +622,6 @@ def _split_tools(tools: Sequence[dict]) -> tuple[list[dict], list[dict], list[di
 
 
 def _memory_blocks(agent: Any) -> tuple[str, str]:
-    if getattr(agent, "skip_memory_prompt", False):
-        return "", ""
     memory_block = user_block = ""
     store = getattr(agent, "_memory_store", None)
     try:
@@ -747,10 +745,10 @@ def live_context_breakdown(agent: Any, messages: list[dict], *, replay: Optional
     parts = build_system_prompt_parts(agent)
     stable = parts.get("stable", "") or ""
     skills_index = _skills_block(stable)
-    memory_block, user_block = _memory_blocks(agent)
-    system_prompt_text = _join(
-        _strip_blocks(stable, skills_index), _strip_blocks(parts.get("volatile", "") or "", memory_block, user_block)
-    )
+    volatile = parts.get("volatile", "") or ""
+    # Only what the prompt shows: a chat with --ignore-rules has a store but no blocks.
+    memory_block, user_block = (block if block in volatile else "" for block in _memory_blocks(agent))
+    system_prompt_text = _join(_strip_blocks(stable, skills_index), _strip_blocks(volatile, memory_block, user_block))
     breakdown = _categories(system_prompt_text, skills_index, list(getattr(agent, "tools", None) or []), messages,
                             replay=replay, rules=parts.get("context", "") or "",
                             memory=_join(memory_block, user_block))
