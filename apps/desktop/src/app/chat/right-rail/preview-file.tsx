@@ -67,6 +67,7 @@ import { setPreviewDirty } from '@/store/preview-edit'
 import { $connection, $currentCwd } from '@/store/session'
 import { notifyWorkspaceChanged } from '@/store/workspace-events'
 
+import { type DocumentPreviewState, documentPreviewView, loadDocumentPreviewState } from './preview-document'
 import { resolveBinaryPreviewDataUrl, useLocalFileAutoRefresh } from './preview-file-watch'
 import { usePreviewSelectAll } from './preview-select-all'
 import { type SourceBodyProps, WrappedSource } from './preview-wrapped-source'
@@ -181,7 +182,14 @@ export function PreviewEmptyState({
   )
 }
 
-interface LocalPreviewState {
+/** Kinds the pane renders from raw bytes, not decoded text. Office/ODF
+ *  containers render from their own XML, so the byte-level "binary" and
+ *  "large" refusals (which exist for unreadable bytes) never gate them. */
+const BYTE_PREVIEW_KINDS = new Set(['document', 'image', 'pdf'])
+const rendersFromBytes = (kind?: string) => BYTE_PREVIEW_KINDS.has(String(kind))
+
+/** `document*` fields: the Office/ODF slice (`previewKind === 'document'`). */
+interface LocalPreviewState extends DocumentPreviewState {
   binary?: boolean
   byteSize?: number
   dataUrl?: string
@@ -1173,7 +1181,7 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
   // when the file is forcibly previewed past the binary refusal screen.
   const isText = target.previewKind === 'text' || target.previewKind === 'binary' || target.previewKind === 'html'
 
-  const blockedByTarget = !isImage && !isPdf && !forcePreview && (target.binary || target.large)
+  const blockedByTarget = !rendersFromBytes(target.previewKind) && !forcePreview && (target.binary || target.large)
 
   useEffect(() => {
     let active = true
@@ -1185,7 +1193,7 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
         return
       }
 
-      if (!isImage && !isPdf && !isText) {
+      if (!rendersFromBytes(target.previewKind) && !isText) {
         setState({ loading: false })
 
         return
@@ -1194,6 +1202,10 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
       setState({ loading: true })
 
       try {
+        if (target.previewKind === 'document') {
+          return await loadDocumentPreviewState(filePath, sessionId, () => active, setState)
+        }
+
         if (isImage || isPdf) {
           const dataUrl = await resolveBinaryPreviewDataUrl(
             filePath,
@@ -1262,6 +1274,7 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
     sessionId,
     target.dataUrl,
     target.language,
+    target.previewKind,
     target.url
   ])
 
@@ -1522,9 +1535,13 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
     return <PreviewEmptyState body={pdfError} primaryAction={closeAction} title={t.preview.unavailable} />
   }
 
+  const docView = documentPreviewView(target.previewKind, state, target.label, t.preview, PreviewEmptyState, closeAction)
+  if (docView) {
+    return docView
+  }
+
   if (
-    !isImage &&
-    !isPdf &&
+    !rendersFromBytes(target.previewKind) &&
     !forcePreview &&
     (target.binary || target.large || state.binary || (state.byteSize ?? 0) > TEXT_PREVIEW_MAX_BYTES)
   ) {
