@@ -315,7 +315,7 @@ _AUTH_COPY: dict[str, str] = {
 TYPED_ENDPOINT_KEY_COPY = (
     "The endpoint you gave with --base-url asks for a key, and none was sent: Hermes does not send a saved "
     "key to a new address. Start again with --api-key <key>, or with --provider <name> to use that "
-    "provider's saved key."
+    "provider's saved key (an xAI sign-in works only at xAI's own address)."
 )
 
 

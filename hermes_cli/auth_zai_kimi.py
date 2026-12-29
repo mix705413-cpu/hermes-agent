@@ -144,6 +144,11 @@ def _zai_cached_endpoint(key_hash: str, default_url: str) -> tuple[str | None, s
     return None, fallback
 
 
+def zai_known_base_url(api_key: str, default_url: str) -> str:
+    """The endpoint already detected for *api_key*, else *default_url*. Never probes."""
+    return _zai_cached_endpoint(hashlib.sha256(api_key.encode()).hexdigest()[:16], default_url)[1]
+
+
 def detect_cached_zai_base_url(api_key: str, default_url: str) -> str:
     """Return the cached or detected endpoint, or the fallback on a failed or negatively cached probe.
 

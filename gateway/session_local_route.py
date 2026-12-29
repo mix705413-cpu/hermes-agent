@@ -2,36 +2,77 @@
 from __future__ import annotations
 
 
-def typed_endpoint(params: dict, config: dict) -> bool:
-    """Whether the client typed a ``base_url`` without a provider on another host than the profile's provider
-    uses. Nothing saved for that provider goes there: only ``--provider`` pairs a saved key with a new host.
+def typed_url_route(params: dict, config: dict) -> tuple[str | bool | None, str | None]:
+    """``(mark, provider)`` for a ``base_url`` the client typed without a provider: whose saved key goes there.
 
-    Same host is one origin (scheme, host and port, so ``http://`` never stands for ``https://``) as the
-    endpoint the profile configures, the provider's environment override or its official endpoint.
+    In order: the ``providers:`` entry serving that URL; else the profile's provider, when the URL is on the origin
+    (scheme, host and port) of an endpoint it runs on now, unless another entry's path is nearer; else nobody, and
+    *mark* ``KEYLESS`` keeps every later lookup from filling a key in. Only ``--provider`` pairs a saved key with a
+    new host. A mark also keeps the headers saved under ``model:`` home. ``(None, None)``: the profile's route stands.
     """
-    from gateway.run_turn_prepare import _managed_oauth_env_host
-    from gateway.session_policy import _without_auto_pick, model_route
-    from gateway.session_route_identity import resolved_route
-    from hermes_cli.auth import PROVIDER_REGISTRY, provider_env_base_url
-    from hermes_cli.auth_nous import _ALLOWED_NOUS_INFERENCE_HOSTS
-    from hermes_constants import OPENROUTER_BASE_URL
+    from gateway.session_policy import KEYLESS, _without_auto_pick, profile_target
+    from gateway.session_route_identity import profile_route_identity
+    from hermes_cli.runtime_provider_backends import own_endpoints
+    from hermes_cli.runtime_provider_custom import _enabled_entries, _route_key, routed_custom_identity
     from utils import same_base_url_origin
     url = params.get('base_url')
     if not isinstance(url, str) or not url.strip() or 'provider' in _without_auto_pick(params):
-        return False
-    identity, configured = resolved_route(config.get('model') or {}, config)
-    known = [configured or model_route(config.get('model'))[1]]
-    if builtin := PROVIDER_REGISTRY.get(identity):
-        known += [provider_env_base_url(builtin), _managed_oauth_env_host(identity), builtin.inference_base_url]
-        if identity == 'nous':  # the paid host and the free trial's
-            known += [f'https://{host}' for host in _ALLOWED_NOUS_INFERENCE_HOSTS]
-    elif identity == 'openrouter':
-        from agent.secret_scope import get_secret_str
-        known += [get_secret_str('OPENROUTER_BASE_URL', ''), OPENROUTER_BASE_URL]
-    try:
-        return not any(same_base_url_origin(own, url) for own in known if own)
-    except ValueError:  # unparseable is never the provider's own host
+        return None, None
+    held, model, typed = profile_route_identity(config), params.get('model') or profile_target(config)[0], _route_key(url)
+    default = _default_provider(params, config, held)
+    if not default and _env_key_home(url, config):
+        return None, None  # nothing is configured: the environment's key for that very endpoint, as without a profile
+    homes = own_endpoints(default, model, config) if default else ()
+    own = {_route_key(home) for home in homes if same_base_url_origin(home, url)}
+    if 'api_key' in params:
+        return (None if own else True), None
+    nearest = typed
+    if own:
+        near = own | {_route_key(entry['base_url']) for _, entry in _enabled_entries(config)}
+        nearest = max((home for home in near if f'{typed}/'.startswith(f'{home}/')), key=len, default='')
+    if nearest and not (nearest in own and held == 'custom'):
+        entry = routed_custom_identity(nearest, model, config, held=held if held.startswith('custom:') else None)
+        if entry and entry != held and not (own and _keyless_entry(entry, config)):
+            return True, entry
+        if entry:
+            return None, None
+    return (None, None) if own else (KEYLESS, 'custom')
+
+
+def _default_provider(params: dict, config: dict, held: str) -> str:
+    """The provider a launch naming none runs on: the profile's, else ``HERMES_INFERENCE_PROVIDER`` (the client's
+    own when it sent its environment)."""
+    from agent.secret_scope import get_secret_str
+    from gateway.session_policy import profile_target
+    if held != 'auto':
+        return profile_target(config)[1] or held
+    client = params.get('client_env')
+    name = client.get('HERMES_INFERENCE_PROVIDER') if isinstance(client, dict) else get_secret_str('HERMES_INFERENCE_PROVIDER', '')
+    return '' if str(name or '').strip().lower() == 'auto' else str(name or '').strip()
+
+
+def _env_key_home(url: str, config: dict) -> bool:
+    """Whether an API key in the environment belongs to *url*: its provider runs on that origin now. A vendor Hermes
+    has no provider for is known by its host name only, so its key needs ``https`` on the standard port."""
+    from hermes_cli.auth import PROVIDER_REGISTRY
+    from hermes_cli.config import get_env_value_prefer_dotenv
+    from hermes_cli.runtime_provider import _host_derived_api_key
+    from hermes_cli.runtime_provider_backends import own_endpoints
+    from utils import base_url_origin, same_base_url_origin
+    names = {'openrouter': ('OPENROUTER_API_KEY',), **{
+        pid: row.api_key_env_vars for pid, row in PROVIDER_REGISTRY.items() if pid == row.id}}
+    known = {pid: keys for pid, env in names.items() if (keys := [key for name in env if (key := get_env_value_prefer_dotenv(name))])}
+    if any(same_base_url_origin(home, url) for pid in known for home in own_endpoints(pid, 'm', {**config, 'model': {}})):
         return True
+    scheme, _, port = base_url_origin(url)
+    vendor = _host_derived_api_key(url) if (scheme, port) == ('https', 443) else ''
+    return bool(vendor) and not any(vendor in keys for keys in known.values())
+
+
+def _keyless_entry(name: str, config: dict) -> bool:
+    from agent.custom_entry_pool import entry_declares_credential
+    from hermes_cli.runtime_provider_custom import _get_named_custom_provider
+    return not entry_declares_credential(_get_named_custom_provider(name, config=config, resolve_credentials=False))
 
 
 def launch_marks(sent: dict, params: dict, config: dict) -> tuple[dict, str | None]:
@@ -40,10 +81,8 @@ def launch_marks(sent: dict, params: dict, config: dict) -> tuple[dict, str | No
     from gateway.session_policy import TYPED_ENDPOINT
     if params is not sent:
         return {}, None
-    if not typed_endpoint(params, config):
-        return {}, trial_pick_provider(params, config)
-    # ``custom`` is the entry serving that URL, else no saved key. A typed key needs no provider.
-    return {TYPED_ENDPOINT: True}, None if 'api_key' in params else 'custom'
+    mark, provider = typed_url_route(params, config)
+    return ({TYPED_ENDPOINT: mark} if mark else {}), provider or trial_pick_provider(params, config)
 
 
 def trial_pick_provider(params: dict, config: dict) -> str | None:

@@ -398,8 +398,43 @@ def preview_base_url(requested: str, model: str, config: dict[str, Any]) -> str:
     return urls.pop() if len(urls) == 1 else ""
 
 
-def _preview_candidates(rp, requested: str, model: str) -> set[str]:
-    """Every endpoint a rung or login could give *requested*. "" stands for one that is not known here."""
+def own_endpoints(requested: str, model: str, config: dict[str, Any]) -> set[str]:
+    """Every endpoint *requested* may run on now under *config*, to tell whether a URL is its own. Unlike
+    :func:`preview_base_url` it names them all when more than one login could answer. Same promise: no token is
+    minted or refreshed and no endpoint is contacted."""
+    rp, section = _rp(), config.get("model")
+    try:
+        with rp.frozen_runtime_config({**config, "model": {**(section if isinstance(section, dict) else {}), "default": model or "m"}}):
+            urls = _preview_candidates(rp, requested.strip().lower(), model or "m", stored_only=True)
+            return (urls | _stored_endpoints(rp, requested) if "" in urls else urls) - {""}
+    except (rp.AuthError, OSError, ValueError):  # unreadable login store, malformed URL, unknown or disabled provider
+        return set()
+
+
+def _stored_endpoints(rp, requested: str) -> set[str]:
+    """The endpoints of a provider whose key, account or region picks one, from what is already stored."""
+    from agent.bedrock_adapter import resolve_bedrock_runtime_region
+    from hermes_cli.auth_declared_providers import resolve_provider_base_url
+    from hermes_cli.auth_zai_kimi import zai_known_base_url
+    from hermes_cli.config import get_env_value_prefer_dotenv
+
+    route = rp.resolve_provider(requested)
+    registered = rp.PROVIDER_REGISTRY.get(route)
+    if registered is None:
+        return set()
+    if route == "bedrock":
+        return {f"https://bedrock-runtime.{resolve_bedrock_runtime_region()}.amazonaws.com"}
+    key = next((value for name in registered.api_key_env_vars if (value := get_env_value_prefer_dotenv(name))), "")
+    default, env_url = registered.inference_base_url or "", rp.provider_env_base_url(registered)
+    derived = (zai_known_base_url(key, default) if route == "zai" and key and not env_url
+               else resolve_provider_base_url(route, key, default, env_url, bundled_only=True))
+    rows = [row.get("base_url") for row in rp.auth_mod.read_credential_pool(route) if isinstance(row, dict)]
+    return {url for url in (derived, rp._config_base_url_for_provider(rp._get_model_config(), route), *rows) if url}
+
+
+def _preview_candidates(rp, requested: str, model: str, *, stored_only: bool = False) -> set[str]:
+    """Every endpoint a rung or login could give *requested*. "" stands for one that is not known here.
+    *stored_only* leaves out the registry default when a stored login answers and no environment key or URL is set."""
     model_cfg = rp._get_model_config()
     # On this opt-in codex calls the endpoint in its own config, for its own providers and for named entries.
     codex = str(model_cfg.get("openai_runtime") or "").strip().lower() == "codex_app_server"
@@ -428,7 +463,7 @@ def _preview_candidates(rp, requested: str, model: str) -> set[str]:
     if route == "openrouter":
         fallback = _openrouter_endpoint(requested, model_cfg, None)[0]
         pooled = rp._openrouter_should_use_pool(requested, model_cfg, None, None)
-        return {fallback} | (_preview_logins(rp, route, model, model_cfg, "") if pooled else set())
+        return {fallback} | (_preview_logins(rp, route, model, model_cfg, "", stored_only) if pooled else set())
     if route == "bedrock":
         return _preview_bedrock(rp, model)
     registered = rp.PROVIDER_REGISTRY.get(route)
@@ -441,7 +476,7 @@ def _preview_candidates(rp, requested: str, model: str) -> set[str]:
         return {""}
     if requested == "azure-foundry":  # its rung reads no login
         return {_preview_login(rp, route, model, model_cfg, {"base_url": env_url})}
-    urls = _preview_logins(rp, route, model, model_cfg, env_url)
+    urls = _preview_logins(rp, route, model, model_cfg, env_url, stored_only)
     host = base_url_hostname(saved)
     # A URL left over from another provider. xai-oauth is not judged: its rung only takes xAI's own hosts.
     leftover = (route != "xai-oauth" and host != base_url_hostname(default) and host in map(base_url_hostname, urls)
@@ -486,13 +521,16 @@ def _derives_endpoint(route: str, saved: bool, from_env: bool) -> bool:
     return route in _ENV_SEED_PROFILE_BASE_URL if saved else kind.runtime_base_url is not ProviderProfile.runtime_base_url
 
 
-def _preview_logins(rp, route: str, model: str, model_cfg: dict[str, Any], env_url: str) -> set[str]:
+def _preview_logins(rp, route: str, model: str, model_cfg: dict[str, Any], env_url: str, stored_only: bool = False) -> set[str]:
     """The endpoint of *route*'s environment key, of each stored pool row and of its sign-in."""
     logins = [{"base_url": env_url, "source": "env:"}]
     logins += [row for row in rp.auth_mod.read_credential_pool(route) if isinstance(row, dict)]
     state = rp.auth_mod.get_provider_auth_state(route) or {}
     if own := state.get("inference_base_url") or state.get("base_url"):
         logins.append({"base_url": own, "inference_base_url": own})
+    names = registered.api_key_env_vars if (registered := rp.PROVIDER_REGISTRY.get(route)) else ("OPENROUTER_API_KEY",)
+    if stored_only and not env_url and len(logins) > 1 and not any(get_secret_str(name, "") for name in names):
+        del logins[0]
     return {_preview_login(rp, route, model, model_cfg, login) for login in logins}
 
 

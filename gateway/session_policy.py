@@ -33,9 +33,10 @@ FOLLOW_ADOPTED = 'follow_adopted'
 # an exact create retry from a socket whose declaration has not landed carries the same creation request,
 # and ``launch_request`` never echoes it.
 LOCAL_DESKTOP_CHAT = 'desktop_local'
-# The launch named an endpoint without a provider, on another host than the profile's
-# (``session_local_route.typed_endpoint``). Owner-set like the marks above.
+# The launch named an endpoint without a provider, and it is not the profile's own (``typed_url_route``): ``KEYLESS``
+# when no saved key belongs there, else ``True``. Owner-set like the marks above.
 TYPED_ENDPOINT = 'typed_endpoint'
+KEYLESS = 'keyless'
 # A launch field's state as a committed session edit left it, in the policy's own config: ``True`` the
 # session chose it (``/reasoning <level>``, a model pick carrying one), ``False`` a reset gave it back to
 # the profile. Either wins over the creation request (the launch identity, never rewritten) and the older
@@ -1619,10 +1620,23 @@ def active_policy():
     return _ACTIVE_POLICY.get()
 
 
+def typed_base_url(request: dict) -> str:
+    """The ``base_url`` the client of a creation *request* typed; ``''`` for none or one an alias filled in."""
+    return '' if 'base_url' in request.get('route_derived', ()) else request.get('base_url') or ''
+
+
+def pinned_by_launch(base_url) -> bool:
+    """Whether this turn's session was launched on exactly *base_url*: a ``.env`` address never replaces it."""
+    from hermes_cli.route_identity import normalize_route_base_url
+    policy = active_policy()
+    typed = typed_base_url(json.loads(policy.request_json)) if policy is not None else ''
+    return bool(typed) and normalize_route_base_url(typed) == normalize_route_base_url(base_url)
+
+
 def typed_launch_url() -> str:
     """The endpoint this turn's session was launched on without naming a provider, else ``''``."""
     policy = active_policy()
-    if policy is None or json.loads(policy.config_json).get(TYPED_ENDPOINT) is not True:
+    if policy is None or not json.loads(policy.config_json).get(TYPED_ENDPOINT):
         return ''
     return json.loads(policy.request_json).get('base_url') or ''
 

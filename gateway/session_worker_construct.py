@@ -6,6 +6,7 @@ worker must never reload the profile), so the owner resolves them per turn, mode
 and they ride the hydrated request beside ``turn_v1``. The child validates the closed shape.
 """
 import json
+from typing import Any
 from pathlib import Path
 
 KEYS = frozenset({'fallback_model', 'ephemeral_system_prompt', 'prefill_messages'})
@@ -153,6 +154,26 @@ def _dict_list(value):
     return value is None or (isinstance(value, list) and all(isinstance(e, dict) for e in value))
 
 
+# Built-ins whose resolver takes the endpoint from the login and drops an explicit one, so a typed URL was skipped and
+# the chat went to the official address. ``xai-oauth`` does so on purpose: its sign-in never leaves x.ai (#28952).
+_URL_FROM_LOGIN = frozenset({'openrouter', 'minimax-oauth', 'xai-oauth'})
+
+
+def _login_at_url(frozen, provider, model, url, fallback):
+    """*provider*'s own key, resolved as without a URL, sent to the *url* typed with it. Its pool stays only on its own
+    origin: a rotated row would carry the chat back to that row's address."""
+    from hermes_cli.runtime_provider import frozen_runtime_config, resolve_runtime_provider, resolve_runtime_with_fallback
+    from utils import same_base_url_origin
+    home = {**frozen, 'model': {k: v for k, v in frozen['model'].items() if k != 'base_url'}}
+    with frozen_runtime_config(home):
+        runtime, entry = (resolve_runtime_with_fallback(home, requested=provider, target_model=model) if fallback
+                          else (resolve_runtime_provider(requested=provider, target_model=model), None))
+    if entry is not None:
+        return runtime, entry
+    moved = {} if same_base_url_origin(runtime['base_url'], url) else {'credential_pool': None}
+    return {**runtime, 'base_url': url.rstrip('/'), **moved}, None
+
+
 def route_runtime(policy, frozen, model, key, *, fallback=True):
     """``(runtime, fallback_entry)`` for a launch-policy route: the session's FROZEN config and launch
     credential, walking its own fallback chain on an AuthError unless ``fallback=False`` (a session
@@ -162,14 +183,26 @@ def route_runtime(policy, frozen, model, key, *, fallback=True):
         frozen_runtime_config, resolve_runtime_provider, resolve_runtime_with_fallback,
     )
     from hermes_cli.runtime_provider_custom import _resolve_named_custom_runtime
-    provider = (frozen.get('model') or {}).get('provider')
-    launch_url = json.loads(policy.request_json).get('base_url')
+    from hermes_cli.runtime_provider_missing_key import NO_KEY_PLACEHOLDER
+    from gateway.session_policy import KEYLESS, TYPED_ENDPOINT, typed_base_url
+    provider: Any = (frozen.get('model') or {}).get('provider')
+    request = json.loads(policy.request_json)
+    launch_url = request.get('base_url')
     if launch_url:
         # The creation request is immutable identity, not the current selection: once a canonical
         # model mutation moved the route off the launch endpoint, the policy's selection wins.
         from hermes_cli.route_identity import normalize_route_base_url
         if normalize_route_base_url(launch_url) != normalize_route_base_url((frozen.get('model') or {}).get('base_url')):
             launch_url = None
+    if launch_url and provider == 'custom' and frozen.get(TYPED_ENDPOINT) == KEYLESS:
+        # No saved key belongs to this URL. As the launch key, the placeholder wins over every pool, environment
+        # and host-name lookup below and in the turn's side calls.
+        key = NO_KEY_PLACEHOLDER
+    if launch_url and typed_base_url(request) and provider in _URL_FROM_LOGIN:
+        if key is None and provider != 'xai-oauth':
+            return _login_at_url(frozen, provider, model, launch_url, fallback)
+        if key is not None and provider != 'openrouter':
+            provider = 'custom'  # the resolver would drop the typed key as well, and send the sign-in token
     # Every rung reads the session's FROZEN config, never live config.yaml: a later
     # ``model.base_url`` edit must not carry this route's frozen credential to the new host
     # (R2-M2). The auth-store pool is not config, so refresh/rotation still applies.
